@@ -23,11 +23,13 @@ jobs:
         run: |
           for f in src/*.tvx; do telvax check "$f"; telvax fmt --check "$f"; done
           for f in src/*_test.tvx; do telvax test "$f"; done
-      - name: Start MinIO
+      # An S3-compatible server for the calls. MinIO no longer publishes its images (neither on Docker Hub nor on
+      # quay.io), so SeaweedFS is used; it takes any credentials when it has no identities configured.
+      - name: Start an S3 server (SeaweedFS)
         run: |
-          docker run -d -p 9000:9000 -e MINIO_ROOT_USER=telvaxkey -e MINIO_ROOT_PASSWORD=telvaxsecret minio/minio server /data
-          for i in $(seq 1 30); do curl -fs http://localhost:9000/minio/health/live && break; sleep 1; done
-      - name: S3 calls against MinIO
+          docker run -d -p 9000:8333 chrislusf/seaweedfs server -s3
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:9000/ && break; sleep 1; done
+      - name: S3 calls against the server
         working-directory: tests/minio
         env:
           AWS_ACCESS_KEY_ID: telvaxkey
