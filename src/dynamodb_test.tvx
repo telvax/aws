@@ -1,0 +1,32 @@
+from dynamodb import get_item, put_item, query, string, number
+from mock import answering, account, URLS, HEADERS, BODIES
+
+fn test_get_item_sends_a_signed_target_and_returns_the_item():
+    answering(200, "{\"Item\": {\"id\": {\"S\": \"1\"}, \"n\": {\"N\": \"7\"}}}")
+    let item = get_item(account("dynamodb"), "chats", "{\"id\": " + string("1") + "}").unwrap()
+    assert_eq(URLS.get(0).unwrap(), "https://dynamodb.us-east-1.amazonaws.com/")
+    assert_eq(HEADERS.get(0).unwrap().get("x-amz-target"), Some("DynamoDB_20120810.GetItem"))
+    assert(HEADERS.get(0).unwrap().get("authorization").unwrap().contains("Credential=AKIDEXAMPLE/"))
+    assert(BODIES.get(0).unwrap().contains("\"TableName\": \"chats\""))
+    assert(item.unwrap().contains("\"N\""))
+
+fn test_get_item_without_an_item_is_none():
+    answering(200, "{}")
+    assert_eq(get_item(account("dynamodb"), "chats", "{\"id\": " + string("1") + "}"), Ok(None))
+
+fn test_put_item_names_its_operation():
+    answering(200, "{}")
+    put_item(account("dynamodb"), "chats", "{\"id\": " + string("1") + ", \"n\": " + number(2) + "}").unwrap()
+    assert_eq(HEADERS.get(0).unwrap().get("x-amz-target"), Some("DynamoDB_20120810.PutItem"))
+    assert(BODIES.get(0).unwrap().contains("\"N\": \"2\""))
+
+fn test_query_gives_every_item():
+    answering(200, "{\"Items\": [{\"id\": {\"S\": \"a\"}}, {\"id\": {\"S\": \"b\"}}]}")
+    let items = query(account("dynamodb"), "chats", "id = :id", "{\":id\": " + string("a") + "}").unwrap()
+    assert_eq(items.len(), 2)
+    assert_eq(HEADERS.get(0).unwrap().get("x-amz-target"), Some("DynamoDB_20120810.Query"))
+
+fn test_an_error_of_aws_says_its_type():
+    answering(400, "{\"__type\": \"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException\", \"message\": \"Requested resource not found\"}")
+    let r = put_item(account("dynamodb"), "nope", "{}")
+    assert_eq(r, Err("DynamoDB answered 400: com.amazonaws.dynamodb.v20120810#ResourceNotFoundException: Requested resource not found"))

@@ -1,0 +1,32 @@
+# A stand-in of the HTTP client for the tests of the JSON services: it keeps what was sent and answers what the test chose.
+from std.http.client import HttpResponse
+from std.bytes import Bytes
+from sigv4 import Credentials
+from jsonapi import Service
+
+let URLS: List[Text] = []
+let HEADERS: List[Map[Text, Text]] = []
+let BODIES: List[Text] = []
+let ANSWER: List[HttpResponse] = []
+
+fn clear[T](xs: List[T]):
+    while not xs.is_empty():
+        xs.pop()
+
+fn answering(status: Int, body: Text):
+    std.test.reset_mocks()
+    clear(URLS)
+    clear(HEADERS)
+    clear(BODIES)
+    clear(ANSWER)
+    ANSWER.push(HttpResponse.new(status, body, {}))
+    std.test.mock("std.http.client.post", (url: Text, body: Text, headers: Map[Text, Text]) => record(url, body, headers))
+
+fn record(url: Text, body: Text, headers: Map[Text, Text]) -> Result[HttpResponse, Text]:
+    URLS.push(url)
+    BODIES.push(body)
+    HEADERS.push(headers)
+    Ok(ANSWER.get(0).unwrap())
+
+fn account(name: Text) -> Service:
+    Service(name: name, region: "us-east-1", credentials: Credentials(access_key: "AKIDEXAMPLE", secret_key: "secret", session_token: None), endpoint: "")

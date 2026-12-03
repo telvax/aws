@@ -1,0 +1,42 @@
+from std.bytes import Bytes
+from bedrock import Message, converse, request_body, event_payloads, stream_pieces
+from mock import answering, account, URLS, HEADERS, BODIES
+
+fn test_the_body_of_converse_has_a_system_only_when_given():
+    assert_eq(request_body("", [Message(role: "user", content: "hi")]), "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}]}")
+    assert(request_body("be brief", [Message(role: "user", content: "hi")]).contains("\"system\":[{\"text\":\"be brief\"}]"))
+
+fn test_converse_posts_to_the_model_and_gives_the_text():
+    answering(200, "{\"output\": {\"message\": {\"role\": \"assistant\", \"content\": [{\"text\": \"oi!\"}]}}}")
+    let r = converse(account("bedrock"), "amazon.nova-micro-v1:0", "", [Message(role: "user", content: "hi")])
+    assert_eq(r, Ok("oi!"))
+    assert_eq(URLS.get(0).unwrap(), "https://bedrock-runtime.us-east-1.amazonaws.com/model/amazon.nova-micro-v1%3A0/converse")
+    assert(HEADERS.get(0).unwrap().get("authorization").unwrap().contains("/us-east-1/bedrock/aws4_request"))
+
+fn test_an_error_of_bedrock_says_what_it_said():
+    answering(403, "{\"message\": \"You don't have access to the model\"}")
+    let r = converse(account("bedrock"), "m", "", [Message(role: "user", content: "hi")])
+    assert_eq(r, Err("Bedrock answered 403"))
+
+# One message of an event stream whose parts are shorter than 128 bytes (each length is one byte): the prelude CRC and
+# the CRC at the end are not read.
+# The character with the code `n`, from 1 to 127 (a table, as the standard library has no such function).
+fn chr(n: Int) -> Text:
+    let table = "\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{20}\u{21}\u{22}\u{23}\u{24}\u{25}\u{26}\u{27}\u{28}\u{29}\u{2a}\u{2b}\u{2c}\u{2d}\u{2e}\u{2f}\u{30}\u{31}\u{32}\u{33}\u{34}\u{35}\u{36}\u{37}\u{38}\u{39}\u{3a}\u{3b}\u{3c}\u{3d}\u{3e}\u{3f}\u{40}\u{41}\u{42}\u{43}\u{44}\u{45}\u{46}\u{47}\u{48}\u{49}\u{4a}\u{4b}\u{4c}\u{4d}\u{4e}\u{4f}\u{50}\u{51}\u{52}\u{53}\u{54}\u{55}\u{56}\u{57}\u{58}\u{59}\u{5a}\u{5b}\u{5c}\u{5d}\u{5e}\u{5f}\u{60}\u{61}\u{62}\u{63}\u{64}\u{65}\u{66}\u{67}\u{68}\u{69}\u{6a}\u{6b}\u{6c}\u{6d}\u{6e}\u{6f}\u{70}\u{71}\u{72}\u{73}\u{74}\u{75}\u{76}\u{77}\u{78}\u{79}\u{7a}\u{7b}\u{7c}\u{7d}\u{7e}\u{7f}"
+    table.slice(n - 1, n)
+
+fn event(headers: Text, payload: Text) -> Bytes:
+    let total = 16 + std.math.to_int(headers.chars().len()) + std.math.to_int(payload.chars().len())
+    let zero = "\u{0}"
+    std.bytes.from_text(zero + zero + zero + chr(total) + zero + zero + zero + chr(std.math.to_int(headers.chars().len())) + zero + zero + zero + zero + headers + payload + zero + zero + zero + zero)
+
+fn test_the_pieces_of_a_stream():
+    let one = event(":event-type", "{\"delta\":{\"text\":\"Hel\"}}")
+    let two = event(":event-type", "{\"delta\":{\"text\":\"lo\"}}")
+    let stop = event(":event-type", "{\"stopReason\":\"end_turn\"}")
+    let pieces = stream_pieces(one.concat(two).concat(stop)).unwrap()
+    assert_eq(pieces, ["Hel", "lo"])
+
+fn test_an_exception_in_the_stream_is_an_error():
+    let bad = event(":exception-type", "{\"message\":\"throttled\"}")
+    assert(event_payloads(bad).is_err())

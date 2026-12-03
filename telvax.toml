@@ -2,5 +2,5 @@
 name = "aws"
 version = "0.1.0"
 edition = "2026"
-description = "AWS for Telvax: SigV4 request signing, the credential chain and S3"
+description = "AWS for Telvax: SigV4 request signing, the credential chain, S3, Bedrock (Converse and its stream), DynamoDB and SQS"
 license = "MIT OR Apache-2.0"

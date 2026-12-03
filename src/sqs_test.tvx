@@ -1,0 +1,25 @@
+from sqs import send_message, receive_messages, delete_message
+from mock import answering, account, URLS, HEADERS, BODIES
+
+fn test_send_message_gives_its_id():
+    answering(200, "{\"MessageId\": \"m-1\"}")
+    assert_eq(send_message(account("sqs"), "https://sqs.us-east-1.amazonaws.com/1/q", "hello"), Ok("m-1"))
+    assert_eq(HEADERS.get(0).unwrap().get("x-amz-target"), Some("AmazonSQS.SendMessage"))
+    assert(BODIES.get(0).unwrap().contains("\"MessageBody\": \"hello\""))
+
+fn test_receive_messages_lists_them():
+    answering(200, "{\"Messages\": [{\"MessageId\": \"a\", \"Body\": \"one\", \"ReceiptHandle\": \"ra\"}, {\"MessageId\": \"b\", \"Body\": \"two\", \"ReceiptHandle\": \"rb\"}]}")
+    let messages = receive_messages(account("sqs"), "q", 10, 0).unwrap()
+    assert_eq(messages.len(), 2)
+    assert_eq(messages.get(1).unwrap().body, "two")
+    assert_eq(messages.get(1).unwrap().receipt_handle, "rb")
+    assert(BODIES.get(0).unwrap().contains("\"MaxNumberOfMessages\": 10"))
+
+fn test_no_messages_is_an_empty_list():
+    answering(200, "{}")
+    assert_eq(receive_messages(account("sqs"), "q", 1, 0).unwrap().len(), 0)
+
+fn test_delete_message():
+    answering(200, "{}")
+    delete_message(account("sqs"), "q", "ra").unwrap()
+    assert_eq(HEADERS.get(0).unwrap().get("x-amz-target"), Some("AmazonSQS.DeleteMessage"))
