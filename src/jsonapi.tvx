@@ -1,0 +1,69 @@
+# The JSON APIs of AWS (Bedrock, DynamoDB, SQS): a POST of a JSON body signed with SigV4. DynamoDB and SQS name the
+# operation in the `x-amz-target` header; Bedrock puts it in the path.
+from std.http.client import HttpResponse
+from sigv4 import Credentials, Request, sign, sha256_hex, uri_encode
+from credentials import load, region, env
+
+# A client of one service. `endpoint` is empty for AWS; otherwise the address of a stand-in (`http://127.0.0.1:8000`).
+type Service:
+    name: Text
+    region: Text
+    credentials: Credentials
+    endpoint: Text
+
+# The endpoint of the variable `name`, or of AWS_ENDPOINT_URL, as the AWS SDKs read them; empty for AWS itself.
+fn endpoint_of(name: Text) -> Text:
+    let own = env(name)
+    own if not own.is_empty() else env("AWS_ENDPOINT_URL")
+
+# A client of `name` (the signing name: "bedrock", "dynamodb", "sqs") from the environment: the credential chain and the region.
+fn service(name: Text, endpoint_var: Text) -> Result[Service, Text]:
+    Ok(Service(name: name, region: region()?, credentials: load()?, endpoint: endpoint_of(endpoint_var)))
+
+# The host and the start of the URL: `host` is signed, `base` goes before the path.
+fn target(s: Service, aws_host: Text) -> (Text, Text):
+    if s.endpoint.is_empty():
+        return (aws_host, "https://" + aws_host)
+    var base = s.endpoint
+    if base.ends_with("/"):
+        base = base.slice(0, -1)
+    let rest = base.split("://").get(1).unwrap_or(base)
+    (rest.split("/").get(0).unwrap_or(rest), base)
+
+# Sends `body` to `path` of the service, with `extra` headers (the target of DynamoDB and SQS), signed.
+fn post(s: Service, aws_host: Text, path: Text, content_type: Text, extra: Map[Text, Text], body: Text) -> Result[HttpResponse, Text]:
+    let (host, base) = target(s, aws_host)
+    let headers: Map[Text, Text] = std.map.new()
+    headers.insert("content-type", content_type)
+    headers.insert("host", host)
+    for k in extra.keys():
+        headers.insert(k, extra.get(k).unwrap())
+    let req = Request(method: "POST", host: host, path: path, query: std.map.new(), headers: headers, payload_hash: sha256_hex(std.bytes.from_text(body)))
+    let signed = sign(req, s.credentials, s.region, s.name, std.time.now())
+    std.http.client.post(base + uri_encode(path, True), body, signed)
+
+# What AWS said when a call failed: its `__type` and `message`, or the status.
+fn failure(service: Text, resp: HttpResponse) -> Text:
+    let body = resp.text().unwrap_or("")
+    let parsed: Result[std.json.Value, Text] = std.json.parse(body)
+    match parsed:
+        case Ok(v):
+            let kind = v.get("__type").and_then(t => t.as_text()).unwrap_or("")
+            var message = v.get("message").and_then(t => t.as_text()).unwrap_or("")
+            if message.is_empty():
+                message = v.get("Message").and_then(t => t.as_text()).unwrap_or("")
+            if kind.is_empty():
+                f"{service} answered {resp.status()}"
+            else:
+                f"{service} answered {resp.status()}: {kind}: {message}"
+        case Err(_):
+            f"{service} answered {resp.status()}"
+
+# One call of a service that names its operations with a target (DynamoDB, SQS): the JSON of the answer.
+fn call(s: Service, aws_host: Text, label: Text, target_name: Text, body: Text) -> Result[Text, Text]:
+    let extra: Map[Text, Text] = std.map.new()
+    extra.insert("x-amz-target", target_name)
+    let resp = post(s, aws_host, "/", "application/x-amz-json-1.0", extra, body)?
+    if not resp.ok():
+        return Err(failure(label, resp))
+    resp.text()

@@ -1,0 +1,123 @@
+# Amazon Bedrock: Converse, and ConverseStream (the pieces of an answer). One API for every model that supports it.
+# Any compatible server works through `endpoint` (`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`).
+from std.bytes import Bytes
+from std.json import Value
+from jsonapi import Service, service, post, failure
+
+# A client from the environment: the credential chain, `AWS_REGION`, and `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` or `AWS_ENDPOINT_URL`.
+fn client() -> Result[Service, Text]:
+    service("bedrock", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME")
+
+fn host(s: Service) -> Text:
+    f"bedrock-runtime.{s.region}.amazonaws.com"
+
+# A turn of the conversation: `role` is "user" or "assistant".
+type Message:
+    role: Text
+    content: Text
+
+type Part:
+    text: Text
+
+type Turn:
+    role: Text
+    content: List[Part]
+
+type Request:
+    messages: List[Turn]
+
+type RequestWithSystem:
+    messages: List[Turn]
+    system: List[Part]
+
+# The body of Converse: the messages, and `system` (left out when empty).
+fn request_body(system: Text, messages: List[Message]) -> Text:
+    let turns: List[Turn] = []
+    for m in messages:
+        turns.push(Turn(role: m.role, content: [Part(text: m.content)]))
+    if system.is_empty():
+        return std.json.stringify(Request(messages: turns))
+    std.json.stringify(RequestWithSystem(messages: turns, system: [Part(text: system)]))
+
+# The text of the first block of the answer of Converse, or `None` when there is none.
+fn answer_text(body: Value) -> Text?:
+    match body.get("output"):
+        case Some(output):
+            match output.get("message"):
+                case Some(message):
+                    match message.get("content"):
+                        case Some(content):
+                            match content.at(0):
+                                case Some(block):
+                                    match block.get("text"):
+                                        case Some(t):
+                                            t.as_text()
+                                        case None:
+                                            None
+                                case None:
+                                    None
+                        case None:
+                            None
+                case None:
+                    None
+        case None:
+            None
+
+# The answer of `model_id` (an id or an inference profile) to the conversation.
+fn converse(s: Service, model_id: Text, system: Text, messages: List[Message]) -> Result[Text, Text]:
+    let resp = post(s, host(s), f"/model/{model_id}/converse", "application/json", std.map.new(), request_body(system, messages))?
+    if not resp.ok():
+        return Err(failure("Bedrock", resp))
+    let body: Value = std.json.parse(resp.text()?)?
+    match answer_text(body):
+        case Some(t):
+            Ok(t)
+        case None:
+            Err("Bedrock answered without text")
+
+# A big-endian unsigned 32-bit integer of `b` at `at`.
+fn u32(b: Bytes, at: Int) -> Int:
+    b.get(at).unwrap_or(0) * 16777216 + b.get(at + 1).unwrap_or(0) * 65536 + b.get(at + 2).unwrap_or(0) * 256 + b.get(at + 3).unwrap_or(0)
+
+# The payloads (JSON) of the messages of an AWS event stream: 4 bytes of total length, 4 of headers length, 4 of
+# prelude CRC, the headers, the payload and 4 bytes of CRC. A message of the exception type is an error.
+fn event_payloads(b: Bytes) -> Result[List[Text], Text]:
+    let out: List[Text] = []
+    var at = 0
+    let size = std.math.to_int(b.len())
+    while at < size:
+        let total = u32(b, at)
+        let headers = u32(b, at + 4)
+        if total < 16 or at + total > size:
+            return Err("Bedrock sent a broken event stream")
+        let head = b.slice(at + 12, at + 12 + headers).to_text().unwrap_or("")
+        let payload = b.slice(at + 12 + headers, at + total - 4).to_text()?
+        if head.contains(":exception"):
+            return Err(f"Bedrock stream: {payload}")
+        out.push(payload)
+        at = at + total
+    Ok(out)
+
+# The pieces of text of an answer, in order, from the events of ConverseStream.
+fn stream_pieces(b: Bytes) -> Result[List[Text], Text]:
+    let pieces: List[Text] = []
+    for payload in event_payloads(b)?:
+        let event: Value = std.json.parse(payload)?
+        match event.get("delta"):
+            case Some(delta):
+                match delta.get("text"):
+                    case Some(t):
+                        pieces.push(t.as_text().unwrap_or(""))
+                    case None:
+                        pass
+            case None:
+                pass
+    Ok(pieces)
+
+# ConverseStream: the pieces of the answer. The answer is read whole before it is cut into pieces, because the HTTP
+# client of Telvax gives a response at its end; join them for the full text.
+fn converse_stream(s: Service, model_id: Text, system: Text, messages: List[Message]) -> Result[List[Text], Text]:
+    let resp = post(s, host(s), f"/model/{model_id}/converse-stream", "application/json", std.map.new(), request_body(system, messages))?
+    if not resp.ok():
+        return Err(failure("Bedrock", resp))
+    stream_pieces(resp.bytes())

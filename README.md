@@ -61,3 +61,23 @@ canonical request, to debug a `SignatureDoesNotMatch`.
   calls.
 
 Licensed under MIT or Apache-2.0, at your choice.
+
+## Bedrock, DynamoDB and SQS
+
+The same signer and credentials, over the JSON APIs. Each module has a `client()` that reads the credential chain,
+`AWS_REGION` and `AWS_ENDPOINT_URL_<SERVICE>` (or `AWS_ENDPOINT_URL`) for a stand-in.
+
+```telvax
+from aws.bedrock import client, converse, converse_stream, Message
+from aws.dynamodb import client as dynamo, get_item, put_item, query, string, number
+from aws.sqs import client as sqs, send_message, receive_messages, delete_message
+
+fn answer(question: Text) -> Result[Text, Text]:
+    converse(client()?, "amazon.nova-micro-v1:0", "Be brief.", [Message(role: "user", content: question)])
+```
+
+* **Bedrock:** `converse` and `converse_stream` (the pieces of the answer; the response is read whole and cut, as the HTTP client gives a response at its end).
+* **DynamoDB:** `get_item`, `put_item` and `query` (every page), with items in DynamoDB's JSON as text; `string` and `number` write attribute values.
+* **SQS:** `send_message`, `receive_messages` (long polling) and `delete_message`.
+
+The tests use a stand-in of the HTTP client (`src/mock.tvx`): what is sent is checked (the target, the signature, the body) and no account is used.

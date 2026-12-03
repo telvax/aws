@@ -1,0 +1,72 @@
+# Amazon DynamoDB: get_item, put_item and query. Items are DynamoDB's own JSON (`{"id": {"S": "1"}}`), as text; `string`
+# and `number` write the two commonest attribute values. Any compatible server (DynamoDB Local) works through `endpoint`.
+from jsonapi import Service, service, call
+from std.json import Value
+
+type Table:
+    service: Service
+
+# A client from the environment: the credential chain, `AWS_REGION`, and `AWS_ENDPOINT_URL_DYNAMODB` or `AWS_ENDPOINT_URL`.
+fn client() -> Result[Service, Text]:
+    service("dynamodb", "AWS_ENDPOINT_URL_DYNAMODB")
+
+fn host(s: Service) -> Text:
+    f"dynamodb.{s.region}.amazonaws.com"
+
+fn run(s: Service, operation: Text, body: Text) -> Result[Text, Text]:
+    call(s, host(s), "DynamoDB", "DynamoDB_20120810." + operation, body)
+
+# The attribute value of a text and of a number, as JSON.
+fn string(v: Text) -> Text:
+    "{\"S\": " + std.json.stringify(v) + "}"
+
+fn number(v: Int) -> Text:
+    "{\"N\": \"" + f"{v}" + "\"}"
+
+# The item with `key` (`{"id": {"S": "1"}}`), as its JSON, or `None` when there is none.
+fn get_item(s: Service, table: Text, key: Text) -> Result[Text?, Text]:
+    let out = run(s, "GetItem", "{\"TableName\": " + std.json.stringify(table) + ", \"Key\": " + key + "}")?
+    let parsed: Value = std.json.parse(out)?
+    match parsed.get("Item"):
+        case Some(item):
+            Ok(Some(std.json.stringify(item)))
+        case None:
+            Ok(None)
+
+# Writes the item (`{"id": {"S": "1"}, "n": {"N": "2"}}`), replacing the one with its key.
+fn put_item(s: Service, table: Text, item: Text) -> Result[(), Text]:
+    run(s, "PutItem", "{\"TableName\": " + std.json.stringify(table) + ", \"Item\": " + item + "}")?
+    Ok(done())
+
+fn done():
+    pass
+
+# The items of a query: `condition` is a KeyConditionExpression (`id = :id`) and `values` the JSON of its
+# ExpressionAttributeValues (`{":id": {"S": "1"}}`). Every page is followed.
+fn query(s: Service, table: Text, condition: Text, values: Text) -> Result[List[Text], Text]:
+    let items: List[Text] = []
+    var start = ""
+    while True:
+        var body = "{\"TableName\": " + std.json.stringify(table) + ", \"KeyConditionExpression\": " + std.json.stringify(condition) + ", \"ExpressionAttributeValues\": " + values
+        if not start.is_empty():
+            body = body + ", \"ExclusiveStartKey\": " + start
+        let out = run(s, "Query", body + "}")?
+        let parsed: Value = std.json.parse(out)?
+        match parsed.get("Items"):
+            case Some(list):
+                var i = 0
+                while True:
+                    match list.at(i):
+                        case Some(item):
+                            items.push(std.json.stringify(item))
+                            i = i + 1
+                        case None:
+                            break
+            case None:
+                pass
+        match parsed.get("LastEvaluatedKey"):
+            case Some(k):
+                start = std.json.stringify(k)
+            case None:
+                break
+    Ok(items)

@@ -1,0 +1,53 @@
+# Amazon SQS: send, receive and delete messages, over the JSON protocol. Any compatible server (ElasticMQ, LocalStack)
+# works through `endpoint`.
+from jsonapi import Service, service, call
+from std.json import Value
+
+# A client from the environment: the credential chain, `AWS_REGION`, and `AWS_ENDPOINT_URL_SQS` or `AWS_ENDPOINT_URL`.
+fn client() -> Result[Service, Text]:
+    service("sqs", "AWS_ENDPOINT_URL_SQS")
+
+fn host(s: Service) -> Text:
+    f"sqs.{s.region}.amazonaws.com"
+
+fn run(s: Service, operation: Text, body: Text) -> Result[Text, Text]:
+    call(s, host(s), "SQS", "AmazonSQS." + operation, body)
+
+# A message as `receive_messages` gives it.
+type Message:
+    id: Text
+    body: Text
+    receipt_handle: Text
+
+# Sends `body` to the queue (its URL) and gives the id of the message.
+fn send_message(s: Service, queue_url: Text, body: Text) -> Result[Text, Text]:
+    let out = run(s, "SendMessage", "{\"QueueUrl\": " + std.json.stringify(queue_url) + ", \"MessageBody\": " + std.json.stringify(body) + "}")?
+    let parsed: Value = std.json.parse(out)?
+    Ok(parsed.get("MessageId").and_then(v => v.as_text()).unwrap_or(""))
+
+# Up to `max` messages (1 to 10), waiting up to `wait_seconds` (long polling) for one.
+fn receive_messages(s: Service, queue_url: Text, max: Int, wait_seconds: Int) -> Result[List[Message], Text]:
+    let out = run(s, "ReceiveMessage", "{\"QueueUrl\": " + std.json.stringify(queue_url) + f", \"MaxNumberOfMessages\": {max}, \"WaitTimeSeconds\": {wait_seconds}" + "}")?
+    let parsed: Value = std.json.parse(out)?
+    let messages: List[Message] = []
+    match parsed.get("Messages"):
+        case Some(list):
+            var i = 0
+            while True:
+                match list.at(i):
+                    case Some(m):
+                        messages.push(Message(id: m.get("MessageId").and_then(v => v.as_text()).unwrap_or(""), body: m.get("Body").and_then(v => v.as_text()).unwrap_or(""), receipt_handle: m.get("ReceiptHandle").and_then(v => v.as_text()).unwrap_or("")))
+                        i = i + 1
+                    case None:
+                        break
+        case None:
+            pass
+    Ok(messages)
+
+fn done():
+    pass
+
+# Deletes a message once it is handled.
+fn delete_message(s: Service, queue_url: Text, receipt_handle: Text) -> Result[(), Text]:
+    run(s, "DeleteMessage", "{\"QueueUrl\": " + std.json.stringify(queue_url) + ", \"ReceiptHandle\": " + std.json.stringify(receipt_handle) + "}")?
+    Ok(done())
